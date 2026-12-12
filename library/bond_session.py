@@ -108,9 +108,9 @@ def _run_json_command(command: str, stdin: str, timeout: int) -> dict[str, Any]:
         raise RuntimeError(f"command returned invalid JSON: {exc}") from exc
 
 
-def _run_credential_command(command: str, action: str, session: dict[str, Any]) -> None:
+def _run_credential_command(command: str, action: str, session: dict[str, Any]) -> dict[str, Any] | None:
     if not command:
-        return
+        return None
     env = os.environ.copy()
     env["BOND_SESSION_ACTION"] = action
     proc = subprocess.run(
@@ -126,6 +126,14 @@ def _run_credential_command(command: str, action: str, session: dict[str, Any]) 
             f"credential command {action} failed ({proc.returncode}): "
             f"{proc.stderr.strip()[:200]}"
         )
+    out = proc.stdout.strip()
+    if not out:
+        return None
+    try:
+        parsed = json.loads(out)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"credential command returned invalid JSON: {exc}") from exc
+    return parsed if isinstance(parsed, dict) else None
 
 
 class BondSessionService:
@@ -134,7 +142,7 @@ class BondSessionService:
         config: Config,
         *,
         redeem_fn: Callable[[str], dict[str, Any]] | None = None,
-        credential_fn: Callable[[str, dict[str, Any]], None] | None = None,
+        credential_fn: Callable[[str, dict[str, Any]], dict[str, Any] | None] | None = None,
         budget_fn: Callable[[str, dict[str, Any]], None] | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
@@ -159,6 +167,9 @@ class BondSessionService:
                 id          TEXT PRIMARY KEY,
                 token_hash  TEXT NOT NULL UNIQUE,
                 credential  TEXT NOT NULL,
+                client_ip   TEXT NOT NULL DEFAULT '',
+                endpoint    TEXT NOT NULL DEFAULT '',
+                method      TEXT NOT NULL DEFAULT '',
                 allotment   INTEGER NOT NULL,
                 metric      TEXT NOT NULL,
                 state       TEXT NOT NULL,
@@ -169,6 +180,12 @@ class BondSessionService:
             CREATE INDEX IF NOT EXISTS sessions_state ON sessions(state);
             """
         )
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(sessions)")}
+        for name in ("client_ip", "endpoint", "method"):
+            if name not in columns:
+                self.db.execute(
+                    f"ALTER TABLE sessions ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
+                )
         self.db.commit()
 
     def _default_redeem(self, token: str) -> dict[str, Any]:
@@ -178,8 +195,8 @@ class BondSessionService:
             self.config.redeem_command, token, self.config.command_timeout
         )
 
-    def _default_credential(self, action: str, session: dict[str, Any]) -> None:
-        _run_credential_command(self.config.credential_command, action, session)
+    def _default_credential(self, action: str, session: dict[str, Any]) -> dict[str, Any] | None:
+        return _run_credential_command(self.config.credential_command, action, session)
 
     def _default_budget(self, action: str, session: dict[str, Any]) -> None:
         _run_credential_command(self.config.budget_command, action, session)
@@ -193,6 +210,9 @@ class BondSessionService:
     def _public(self, row: sqlite3.Row) -> dict[str, Any]:
         return {
             "session_id": row["id"],
+            "client_ip": row["client_ip"],
+            "endpoint": row["endpoint"],
+            "method": row["method"],
             "allotment": row["allotment"],
             "metric": row["metric"],
             "credential": row["credential"],
@@ -229,9 +249,10 @@ class BondSessionService:
             session_id = "bond-" + secrets.token_hex(8)
             now = self.now()
             self.db.execute(
-                "INSERT INTO sessions (id, token_hash, credential, allotment, metric, "
-                "state, created_at, expires_at) VALUES (?, ?, '', 0, '', 'pending', ?, ?)",
-                (session_id, token_hash, iso(now), iso(now + timedelta(seconds=self.config.ttl_seconds))),
+                "INSERT INTO sessions (id, token_hash, credential, client_ip, allotment, "
+                "metric, state, created_at, expires_at) VALUES (?, ?, '', ?, 0, '', 'pending', ?, ?)",
+                (session_id, token_hash, client_ip, iso(now),
+                 iso(now + timedelta(seconds=self.config.ttl_seconds))),
             )
             self.db.commit()
 
@@ -240,6 +261,8 @@ class BondSessionService:
             allotment = int(result.get("allotment", 0))
             metric = str(result.get("metric", "bytes"))
             credential = str(result.get("credential", "") or "")
+            endpoint = str(result.get("endpoint", "") or "")
+            method = str(result.get("method", "") or "")
             if allotment <= 0:
                 raise RuntimeError("redeem command returned no allotment")
             if not credential:
@@ -254,11 +277,22 @@ class BondSessionService:
                 "session_id": session_id,
                 "client_ip": client_ip,
                 "credential": credential,
+                "endpoint": endpoint,
+                "method": method,
                 "allotment": allotment,
                 "metric": metric,
                 "expires_at": iso(expires),
             }
-            self.credential_fn("add", session)
+            extra = self.credential_fn("add", session) or {}
+            if extra.get("credential"):
+                credential = str(extra["credential"])
+                session["credential"] = credential
+            if extra.get("endpoint"):
+                endpoint = str(extra["endpoint"])
+                session["endpoint"] = endpoint
+            if extra.get("method"):
+                method = str(extra["method"])
+                session["method"] = method
             try:
                 self.budget_fn("add", session)
             except Exception:
@@ -270,9 +304,10 @@ class BondSessionService:
                 raise
             with self._lock:
                 self.db.execute(
-                    "UPDATE sessions SET credential=?, allotment=?, metric=?, state='active', "
-                    "expires_at=? WHERE id=?",
-                    (credential, allotment, metric, iso(expires), session_id),
+                    "UPDATE sessions SET credential=?, client_ip=?, endpoint=?, method=?, "
+                    "allotment=?, metric=?, state='active', expires_at=? WHERE id=?",
+                    (credential, client_ip, endpoint, method, allotment, metric,
+                     iso(expires), session_id),
                 )
                 self.db.commit()
                 row = self.db.execute(
@@ -305,7 +340,10 @@ class BondSessionService:
         for row in rows:
             session = {
                 "session_id": row["id"],
+                "client_ip": row["client_ip"],
                 "credential": row["credential"],
+                "endpoint": row["endpoint"],
+                "method": row["method"],
                 "allotment": row["allotment"],
                 "metric": row["metric"],
                 "expires_at": row["expires_at"],

@@ -35,6 +35,8 @@ credential. `GET /health` is a liveness probe.
   "allotment": 1048576,
   "metric": "bytes",
   "credential": "<ephemeral-ss-password>",
+  "endpoint": "203.0.113.9:20001",
+  "method": "chacha20-ietf-poly1305",
   "state": "active",
   "created_at": "2026-12-12T12:00:00+00:00",
   "expires_at": "2026-12-12T13:00:00+00:00"
@@ -65,8 +67,17 @@ positive allotment. If `credential` is omitted, the service generates one.
 
 Receives `BOND_SESSION_ACTION=add|remove` and the session JSON on stdin. Install
 or remove the generated credential in the data plane (`ss-manager`, a
-per-session Shadowsocks config, or a WireGuard peer). If the command fails, the
-session is marked failed; expiry retries a failed remove on the next tick.
+per-session Shadowsocks config, or a WireGuard peer). The command may print a
+JSON object to override the session fields:
+
+```json
+{"endpoint": "203.0.113.9:20001", "method": "chacha20-ietf-poly1305"}
+```
+
+`scripts/bond-session-ss-manager.sh` is the reference: it derives a stable port
+from the session id, sends `add`/`remove` to `ss-manager` over UDP, and returns
+the public endpoint. If the command fails, the session is marked failed; expiry
+retries a failed remove on the next tick.
 
 ### `BOND_SESSION_BUDGET_COMMAND`
 
@@ -105,6 +116,9 @@ A live deployment must supply all three. The unit tests use fakes.
 | `BOND_SESSION_REDEEM_COMMAND` | Cashu settlement adapter (required to grant) |
 | `BOND_SESSION_CREDENTIAL_COMMAND` | transport credential adapter |
 | `BOND_SESSION_BUDGET_COMMAND` | per-client nft budget adapter |
+| `BOND_SS_MANAGER_ADDR` | reference adapter: ss-manager UDP address |
+| `BOND_SS_PUBLIC_HOST` | reference adapter: public host returned to the client |
+| `BOND_SS_PORT_MIN` / `MAX` | reference adapter: per-session port range |
 | `BOND_SESSION_TTL_SECONDS` | session lifetime (default 3600) |
 | `BOND_SESSION_COMMAND_TIMEOUT` | redeem timeout (default 30 s) |
 
@@ -128,9 +142,10 @@ ansible-playbook -i inventory playbook.yml --syntax-check
 ```
 
 `tests/test_bond_session.py` covers success/idempotency, rejection (402),
-backend failure (502), budget failure (credential removed, 502), expiry/removal,
-duplicate-after-expiry, HTTP POST/GET, advert 503, restart recovery, and the
-reference budget script's add/remove arguments. The live redeem/credential adapters are not
+backend failure (502), budget failure (credential removed, 502),
+per-session endpoint override, expiry/removal, duplicate-after-expiry, HTTP
+POST/GET, advert 503, restart recovery, and the reference budget and
+`ss-manager` adapters (including the UDP add/remove command and derived port). The live redeem/credential adapters are not
 exercised by unit tests; they are the deployment-specific seam.
 
 ## What is not included
@@ -139,5 +154,5 @@ exercised by unit tests; they are the deployment-specific seam.
   or the operator; the service only serves the file it is given.
 - A built-in Cashu wallet. Settlement stays in the ingress control plane (or a
   wallet CLI) behind the redeem command.
-- A concrete `ss-manager` wrapper. The credential contract is defined here; the
-  adapter is supplied per deployment.
+- A running `ss-manager`/transport. The reference adapter is provided; the
+  host must run the manager and expose the per-session port range.
