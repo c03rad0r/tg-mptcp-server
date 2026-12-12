@@ -1,0 +1,14 @@
+---
+# Bond session endpoint (:2121). Disabled by default: it needs a Cashu redeem
+# adapter and a transport credential adapter before it can grant anything.
+bond_session_enabled: false
+bond_session_install_dir: "/usr/local/lib/tollgate"
+bond_session_state_dir: "{{ meter_state_dir | default('/var/lib/tg-meter') }}"
+bond_session_db: "{{ bond_session_state_dir }}/bond-sessions.db"
+bond_session_listen_host: "0.0.0.0"
+bond_session_listen_port: 2121
+bond_session_advert_file: "/etc/tollgate/bond-advert.json"
+bond_session_redeem_command: ""
+bond_session_credential_command: ""
+bond_session_ttl_seconds: 3600
+bond_session_command_timeout: 30
