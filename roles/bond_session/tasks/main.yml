@@ -58,13 +58,18 @@
         - /etc/tollgate
         - "{{ bond_session_state_dir }}"
 
-    - name: Bond session | Install the endpoint
+    - name: Bond session | Install the endpoint and reference adapters
       ansible.builtin.copy:
-        src: "{{ role_path }}/../../library/bond_session.py"
-        dest: "{{ bond_session_install_dir }}/bond_session.py"
+        src: "{{ role_path }}/../../{{ item.src }}"
+        dest: "{{ bond_session_install_dir }}/{{ item.dest }}"
         owner: root
         group: root
         mode: '0755'
+      loop:
+        - { src: "library/bond_session.py", dest: "bond_session.py" }
+        - { src: "library/tg_meter.py", dest: "tg_meter.py" }
+        - { src: "scripts/bond-session-budget.sh", dest: "bond-session-budget.sh" }
+        - { src: "scripts/bond-session-ss-manager.sh", dest: "bond-session-ss-manager.sh" }
 
     - name: Bond session | Warn when no advert is published yet
       ansible.builtin.stat:
