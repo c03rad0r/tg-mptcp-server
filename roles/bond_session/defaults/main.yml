@@ -8,6 +8,16 @@ bond_session_db: "{{ bond_session_state_dir }}/bond-sessions.db"
 bond_session_listen_host: "0.0.0.0"
 bond_session_listen_port: 2121
 bond_session_advert_file: "/etc/tollgate/bond-advert.json"
+bond_session_advert_publish: false
+bond_session_advert_secret_file: "/etc/tollgate/bond-advert.nsec"
+bond_session_advert_relays: []
+bond_session_advert_endpoint: "{{ vps_ip }}:{{ shadowsocks_port }}"
+bond_session_advert_mint: ""
+bond_session_advert_price_per_step: 1
+bond_session_advert_step_size: 1048576
+bond_session_advert_min_steps: 1
+bond_session_advert_metric: "bytes"
+bond_session_advert_accounting: "tunnel-bytes"
 bond_session_redeem_command: ""
 bond_session_credential_command: ""
 bond_session_budget_command: "{{ bond_session_install_dir }}/bond-session-budget.sh"

@@ -70,6 +70,7 @@
         - { src: "library/tg_meter.py", dest: "tg_meter.py" }
         - { src: "scripts/bond-session-budget.sh", dest: "bond-session-budget.sh" }
         - { src: "scripts/bond-session-ss-manager.sh", dest: "bond-session-ss-manager.sh" }
+        - { src: "scripts/bond-advert.py", dest: "bond-advert.py" }
 
     - name: Bond session | Warn when no advert is published yet
       ansible.builtin.stat:
@@ -81,7 +82,51 @@
           No signed kind-10021 advert at {{ bond_session_advert_file }}. The
           endpoint will return 503 on GET / until the control plane (or the
           operator) writes one.
-      when: not _bond_session_advert.stat.exists
+      when:
+        - not _bond_session_advert.stat.exists
+        - not (bond_session_advert_publish | bool)
+
+    - name: Bond session | Publish the signed advert
+      when: bond_session_advert_publish | bool
+      block:
+        - name: Bond session | Require nak for advert signing
+          ansible.builtin.shell: command -v nak
+          args:
+            executable: /bin/sh
+          register: _bond_session_nak
+          changed_when: false
+          failed_when: _bond_session_nak.rc != 0
+
+        - name: Bond session | Stat the advert signing key
+          ansible.builtin.stat:
+            path: "{{ bond_session_advert_secret_file }}"
+          register: _bond_session_advert_key
+
+        - name: Bond session | Assert the advert inputs
+          ansible.builtin.assert:
+            that:
+              - bond_session_advert_mint | length > 0
+              - bond_session_advert_endpoint is match('^[^:]+:[0-9]+$')
+              - _bond_session_advert_key.stat.exists
+            fail_msg: >-
+              Publishing needs the mint, endpoint host:port, and the signing
+              key file ({{ bond_session_advert_secret_file }}).
+
+        - name: Bond session | Sign and publish the advert
+          ansible.builtin.command:
+            argv: >-
+              {{ [ 'python3', bond_session_install_dir ~ '/bond-advert.py',
+                   '--endpoint', bond_session_advert_endpoint,
+                   '--mint', bond_session_advert_mint,
+                   '--price-per-step', bond_session_advert_price_per_step | string,
+                   '--step-size', bond_session_advert_step_size | string,
+                   '--min-steps', bond_session_advert_min_steps | string,
+                   '--metric', bond_session_advert_metric,
+                   '--accounting', bond_session_advert_accounting,
+                   '--sec-file', bond_session_advert_secret_file,
+                   '--out', bond_session_advert_file ]
+                 + (bond_session_advert_relays | map('regex_replace', '^', '--relay=') | list) }}
+          changed_when: true
 
     - name: Bond session | Render the environment file
       ansible.builtin.template:

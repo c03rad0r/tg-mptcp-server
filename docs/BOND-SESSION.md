@@ -24,7 +24,7 @@ client ── POST :2121/ (Cashu token) ──► bond_session
 ```
 
 `GET /` serves the signed kind-10021 advert file (or `503` when none is
-published). `GET /sessions` is the provider/meter view and never includes a
+published). The role can generate/sign/publish it (see “Signed advert”). `GET /sessions` is the provider/meter view and never includes a
 credential. `GET /health` is a liveness probe.
 
 ## Response
@@ -89,6 +89,41 @@ session; a paid customer is never granted a session the meter cannot police.
 
 A live deployment must supply all three. The unit tests use fakes.
 
+## Signed advert
+
+`scripts/bond-advert.py` builds the kind-10021 event with the bonding extension,
+signs it with `nak`, writes the file `GET /` serves, and optionally publishes it
+to relays:
+
+```sh
+bond-advert.py --endpoint 203.0.113.9:65101 --mint https://mint.example \
+  --price-per-step 1 --step-size 1048576 --min-steps 1 \
+  --sec-file /etc/tollgate/bond-advert.nsec \
+  --out /etc/tollgate/bond-advert.json \
+  --relay wss://relay.example
+```
+
+The key is read from `--sec-file` (or `NOSTR_SECRET_KEY`) and passed to `nak`
+through the environment, never argv or stdout. The emitted event carries
+`capability=bonding`, `bonding=mptcp`, `endpoint`, `accounting=tunnel-bytes`,
+`metric`, `step_size`, and `price_per_step`.
+
+Ansible:
+
+```yaml
+bond_session_advert_publish: true
+bond_session_advert_secret_file: /etc/tollgate/bond-advert.nsec
+bond_session_advert_relays: [wss://relay.example]
+bond_session_advert_mint: "https://mint.example"
+bond_session_advert_endpoint: "203.0.113.9:65101"
+bond_session_advert_price_per_step: 1
+bond_session_advert_step_size: 1048576
+```
+
+The key file is operator-provisioned (openbao/sops or a manual 0600 file); the
+role never writes the secret. With no relays the file is still served for direct
+`advert_urls` discovery.
+
 ## Durability and fund safety
 
 - The **pending row is committed before** the redeem adapter runs. A crash or a
@@ -145,13 +180,16 @@ ansible-playbook -i inventory playbook.yml --syntax-check
 backend failure (502), budget failure (credential removed, 502),
 per-session endpoint override, expiry/removal, duplicate-after-expiry, HTTP
 POST/GET, advert 503, restart recovery, and the reference budget and
-`ss-manager` adapters (including the UDP add/remove command and derived port). The live redeem/credential adapters are not
+`ss-manager` adapters (including the UDP add/remove command and derived port).
+`tests/test_bond_advert.py` signs a real advert with `nak` (skipped if absent),
+verifies the signature, checks the exact bonding tags, and confirms relays are
+passed without touching the network. The live redeem/credential adapters are not
 exercised by unit tests; they are the deployment-specific seam.
 
 ## What is not included
 
-- Signing/publishing the kind-10021 advert. That belongs to the control plane
-  or the operator; the service only serves the file it is given.
+- A real Nostr key/relay and a real advert publication schedule. The generator
+  and role are provided; the key and relays are deployment inputs.
 - A built-in Cashu wallet. Settlement stays in the ingress control plane (or a
   wallet CLI) behind the redeem command.
 - A running `ss-manager`/transport. The reference adapter is provided; the
