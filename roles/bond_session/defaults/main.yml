@@ -10,5 +10,6 @@ bond_session_listen_port: 2121
 bond_session_advert_file: "/etc/tollgate/bond-advert.json"
 bond_session_redeem_command: ""
 bond_session_credential_command: ""
+bond_session_budget_command: ""
 bond_session_ttl_seconds: 3600
 bond_session_command_timeout: 30

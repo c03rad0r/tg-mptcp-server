@@ -42,6 +42,7 @@
       loop:
         - "{{ bond_session_redeem_command }}"
         - "{{ bond_session_credential_command }}"
+        - "{{ bond_session_budget_command }}"
         - "{{ bond_session_advert_file }}"
 
     - name: Bond session | Create install and config directories

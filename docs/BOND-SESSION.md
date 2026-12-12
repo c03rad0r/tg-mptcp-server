@@ -3,7 +3,7 @@
 The client-facing half of the paid bond server. It accepts a Cashu token, hands
 it to a settlement adapter, and returns the session allotment plus an ephemeral
 transport credential. It owns the durable session journal and expiry; it does
-**not** embed a wallet.
+**not** embed a wallet. A third adapter arms the per-client nft budget.
 
 Status: **service + role implemented and unit-tested; the redeem and transport
 adapters are deployment-specific.**
@@ -68,7 +68,15 @@ or remove the generated credential in the data plane (`ss-manager`, a
 per-session Shadowsocks config, or a WireGuard peer). If the command fails, the
 session is marked failed; expiry retries a failed remove on the next tick.
 
-A live deployment must supply both. The unit tests use fakes.
+### `BOND_SESSION_BUDGET_COMMAND`
+
+Receives `BOND_SESSION_ACTION=add|remove` and the session JSON (including the
+client IP from the request and the allotment) on stdin. `scripts/bond-session-budget.sh`
+is the reference adapter: `add` calls `tg_meter.py --client <ip> --budget <bytes>`,
+`remove` calls `--reset`. A budget failure removes the credential and fails the
+session; a paid customer is never granted a session the meter cannot police.
+
+A live deployment must supply all three. The unit tests use fakes.
 
 ## Durability and fund safety
 
@@ -96,6 +104,7 @@ A live deployment must supply both. The unit tests use fakes.
 | `BOND_SESSION_ADVERT_FILE` | signed kind-10021 JSON served at `GET /` |
 | `BOND_SESSION_REDEEM_COMMAND` | Cashu settlement adapter (required to grant) |
 | `BOND_SESSION_CREDENTIAL_COMMAND` | transport credential adapter |
+| `BOND_SESSION_BUDGET_COMMAND` | per-client nft budget adapter |
 | `BOND_SESSION_TTL_SECONDS` | session lifetime (default 3600) |
 | `BOND_SESSION_COMMAND_TIMEOUT` | redeem timeout (default 30 s) |
 
@@ -105,7 +114,8 @@ disabled by default and the play only runs when enabled.
 ## Metering and firewall
 
 - The `meter` role already opens `:2121` in its never-block allow-list; this
-  role does not touch nftables.
+  role does not touch nftables directly. The budget adapter calls `tg_meter.py`,
+  which is the single writer for `tgmeter`.
 - The session journal is the grant record; the existing `tgmeter` counters and
   the `tollgate_provider` agent remain the usage/billing path.
 - The redeem/credential adapters must not block DNS or the payment port.
@@ -118,8 +128,9 @@ ansible-playbook -i inventory playbook.yml --syntax-check
 ```
 
 `tests/test_bond_session.py` covers success/idempotency, rejection (402),
-backend failure (502), expiry/removal, duplicate-after-expiry, HTTP POST/GET,
-advert 503, and restart recovery. The live redeem/credential adapters are not
+backend failure (502), budget failure (credential removed, 502), expiry/removal,
+duplicate-after-expiry, HTTP POST/GET, advert 503, restart recovery, and the
+reference budget script's add/remove arguments. The live redeem/credential adapters are not
 exercised by unit tests; they are the deployment-specific seam.
 
 ## What is not included

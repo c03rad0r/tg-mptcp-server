@@ -68,6 +68,7 @@ class Config:
     advert_file: str = ""
     redeem_command: str = ""
     credential_command: str = ""
+    budget_command: str = ""
     ttl_seconds: int = DEFAULT_TTL
     command_timeout: int = 30
 
@@ -83,6 +84,7 @@ class Config:
             advert_file=env("BOND_SESSION_ADVERT_FILE", ""),
             redeem_command=env("BOND_SESSION_REDEEM_COMMAND", ""),
             credential_command=env("BOND_SESSION_CREDENTIAL_COMMAND", ""),
+            budget_command=env("BOND_SESSION_BUDGET_COMMAND", ""),
             ttl_seconds=int(env("BOND_SESSION_TTL_SECONDS", str(DEFAULT_TTL))),
             command_timeout=int(env("BOND_SESSION_COMMAND_TIMEOUT", "30")),
         )
@@ -133,12 +135,14 @@ class BondSessionService:
         *,
         redeem_fn: Callable[[str], dict[str, Any]] | None = None,
         credential_fn: Callable[[str, dict[str, Any]], None] | None = None,
+        budget_fn: Callable[[str, dict[str, Any]], None] | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
         self.config = config
         self.now = now or utcnow
         self.redeem_fn = redeem_fn or self._default_redeem
         self.credential_fn = credential_fn or self._default_credential
+        self.budget_fn = budget_fn or self._default_budget
         self._lock = threading.RLock()
         Path(config.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(config.db_path, check_same_thread=False)
@@ -177,6 +181,9 @@ class BondSessionService:
     def _default_credential(self, action: str, session: dict[str, Any]) -> None:
         _run_credential_command(self.config.credential_command, action, session)
 
+    def _default_budget(self, action: str, session: dict[str, Any]) -> None:
+        _run_credential_command(self.config.budget_command, action, session)
+
     # --- durable state -----------------------------------------------------
     def _row(self, token_hash: str) -> sqlite3.Row | None:
         return self.db.execute(
@@ -199,7 +206,7 @@ class BondSessionService:
         out.pop("credential", None)
         return out
 
-    def redeem(self, token: str) -> dict[str, Any]:
+    def redeem(self, token: str, client_ip: str = "") -> dict[str, Any]:
         token = token.strip()
         if not token:
             raise SessionError(HTTPStatus.BAD_REQUEST, "empty token")
@@ -245,12 +252,22 @@ class BondSessionService:
                     pass
             session = {
                 "session_id": session_id,
+                "client_ip": client_ip,
                 "credential": credential,
                 "allotment": allotment,
                 "metric": metric,
                 "expires_at": iso(expires),
             }
             self.credential_fn("add", session)
+            try:
+                self.budget_fn("add", session)
+            except Exception:
+                # The credential is useless without a budget; do not grant.
+                try:
+                    self.credential_fn("remove", session)
+                except Exception:
+                    pass
+                raise
             with self._lock:
                 self.db.execute(
                     "UPDATE sessions SET credential=?, allotment=?, metric=?, state='active', "
@@ -297,6 +314,10 @@ class BondSessionService:
                 self.credential_fn("remove", session)
             except Exception:  # noqa: BLE001 - retry next tick
                 continue
+            try:
+                self.budget_fn("remove", session)
+            except Exception:  # noqa: BLE001 - the credential is already gone
+                pass
             with self._lock:
                 self.db.execute(
                     "UPDATE sessions SET state='expired' WHERE id=?", (row["id"],)
@@ -379,7 +400,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         token = self.rfile.read(length).decode(errors="replace")
         try:
-            session = self.service.redeem(token)
+            session = self.service.redeem(token, client_ip=self.client_address[0])
         except SessionError as exc:
             body = json.dumps({"error": exc.message}).encode()
             self._send(exc.status, body, "application/json")

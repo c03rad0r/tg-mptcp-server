@@ -5,6 +5,8 @@ Run with:  python3 -m unittest discover -s tests -v
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -53,10 +55,22 @@ class FakeCredential:
         self.calls.append((action, dict(session)))
 
 
+class FakeBudget:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.error = None
+
+    def __call__(self, action: str, session: dict) -> None:
+        if self.error:
+            raise self.error
+        self.calls.append((action, dict(session)))
+
+
 def make_service(tmp: str, **overrides):
     clock = FakeClock()
     redeem = FakeRedeem()
     credential = FakeCredential()
+    budget = FakeBudget()
     config = bs.Config(
         db_path=str(Path(tmp) / "sessions.db"),
         advert_file=overrides.pop("advert_file", ""),
@@ -64,15 +78,15 @@ def make_service(tmp: str, **overrides):
         **overrides,
     )
     service = bs.BondSessionService(
-        config, redeem_fn=redeem, credential_fn=credential, now=clock
+        config, redeem_fn=redeem, credential_fn=credential, budget_fn=budget, now=clock
     )
-    return service, redeem, credential, clock
+    return service, redeem, credential, budget, clock
 
 
 class TestRedeem(unittest.TestCase):
     def test_success_and_idempotency(self):
         with tempfile.TemporaryDirectory() as tmp:
-            service, redeem, credential, _ = make_service(tmp)
+            service, redeem, credential, budget, _ = make_service(tmp)
             first = service.redeem("cashu-token")
             self.assertEqual(first["credential"], "eph-1")
             self.assertEqual(first["allotment"], 1048576)
@@ -82,10 +96,12 @@ class TestRedeem(unittest.TestCase):
             second = service.redeem("cashu-token")
             self.assertEqual(second["session_id"], first["session_id"])
             self.assertEqual(len(redeem.tokens), 1, "duplicate token must not be redeemed twice")
+            self.assertEqual(budget.calls[0][0], "add")
+            self.assertEqual(budget.calls[0][1]["allotment"], 1048576)
 
     def test_rejection_is_failed_not_active(self):
         with tempfile.TemporaryDirectory() as tmp:
-            service, redeem, _, _ = make_service(tmp)
+            service, redeem, _, _, _ = make_service(tmp)
             redeem.error = bs.SessionError(402, "invalid token")
             with self.assertRaises(bs.SessionError) as ctx:
                 service.redeem("bad")
@@ -95,7 +111,7 @@ class TestRedeem(unittest.TestCase):
 
     def test_backend_failure_is_502(self):
         with tempfile.TemporaryDirectory() as tmp:
-            service, redeem, _, _ = make_service(tmp)
+            service, redeem, _, _, _ = make_service(tmp)
             redeem.error = RuntimeError("mint down")
             with self.assertRaises(bs.SessionError) as ctx:
                 service.redeem("token")
@@ -104,7 +120,7 @@ class TestRedeem(unittest.TestCase):
 
     def test_expiry_removes_credential_and_blocks_reuse(self):
         with tempfile.TemporaryDirectory() as tmp:
-            service, redeem, credential, clock = make_service(tmp, ttl_seconds=60)
+            service, redeem, credential, budget, clock = make_service(tmp, ttl_seconds=60)
             service.redeem("token")
             self.assertEqual(service.expire_once(), 0)
             clock.advance(61)
@@ -118,10 +134,59 @@ class TestRedeem(unittest.TestCase):
 
     def test_empty_token_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
-            service, _, _, _ = make_service(tmp)
+            service, _, _, _, _ = make_service(tmp)
             with self.assertRaises(bs.SessionError) as ctx:
                 service.redeem("   ")
             self.assertEqual(ctx.exception.status, 400)
+
+
+class TestBudget(unittest.TestCase):
+    def test_budget_failure_removes_credential_and_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service, _, credential, budget, _ = make_service(tmp)
+            budget.error = RuntimeError("nft failed")
+            with self.assertRaises(bs.SessionError) as ctx:
+                service.redeem("token")
+            self.assertEqual(ctx.exception.status, 502)
+            self.assertEqual(credential.calls[0][0], "add")
+            self.assertEqual(credential.calls[1][0], "remove")
+            self.assertEqual(service.sessions()[0]["state"], "failed")
+
+
+class TestBudgetScript(unittest.TestCase):
+    def _run(self, action: str, payload: dict):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log = Path(tmp.name) / "args"
+        fake = Path(tmp.name) / "meter.sh"
+        fake.write_text(
+            "import sys\n"
+            "open(" + repr(str(log)) + ", 'w').write('\\n'.join(sys.argv[1:]))\n"
+        )
+        fake.chmod(0o755)
+        env = os.environ.copy()
+        env["TG_METER"] = str(fake)
+        env["BOND_SESSION_ACTION"] = action
+        script = ROOT / "scripts" / "bond-session-budget.sh"
+        proc = subprocess.run(
+            [str(script)], input=json.dumps(payload), text=True,
+            capture_output=True, env=env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return log.read_text().split()
+
+    def test_add_arms_the_client_budget(self):
+        args = self._run("add", {"client_ip": "10.0.0.5", "allotment": 1048576})
+        self.assertIn("--client", args)
+        self.assertIn("10.0.0.5", args)
+        self.assertIn("--budget", args)
+        self.assertIn("1048576", args)
+        self.assertIn("--state", args)
+
+    def test_remove_resets_the_client(self):
+        args = self._run("remove", {"client_ip": "10.0.0.5", "allotment": 1})
+        self.assertIn("--reset", args)
+        self.assertIn("10.0.0.5", args)
 
 
 class TestHTTP(unittest.TestCase):
@@ -130,7 +195,7 @@ class TestHTTP(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.advert = Path(self.tmp.name) / "advert.json"
         self.advert.write_text('{"kind":10021,"tags":[["capability","bonding"]]}')
-        self.service, self.redeem, _, _ = make_service(
+        self.service, self.redeem, _, _, _ = make_service(
             self.tmp.name, advert_file=str(self.advert)
         )
         handler = type("BoundHandler", (bs.Handler,), {"service": self.service})
@@ -180,7 +245,7 @@ class TestHTTP(unittest.TestCase):
 class TestRecovery(unittest.TestCase):
     def test_active_session_survives_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
-            service, _, credential, clock = make_service(tmp, ttl_seconds=60)
+            service, _, credential, budget, clock = make_service(tmp, ttl_seconds=60)
             service.redeem("token")
             service.db.close()
 
@@ -189,6 +254,7 @@ class TestRecovery(unittest.TestCase):
                 config,
                 redeem_fn=FakeRedeem(),
                 credential_fn=credential,
+                budget_fn=budget,
                 now=clock,
             )
             self.assertEqual(len(restored.sessions()), 1)

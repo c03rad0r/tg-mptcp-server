@@ -141,4 +141,5 @@ meter_probe_timeout: 3
 bond_session_enabled: false
 bond_session_redeem_command: ""
 bond_session_credential_command: ""
+bond_session_budget_command: ""
 bond_session_ttl_seconds: 3600
