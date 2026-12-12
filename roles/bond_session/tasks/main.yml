@@ -25,13 +25,14 @@
       ansible.builtin.assert:
         that:
           - bond_session_redeem_command | length > 0
+          - bond_session_budget_command | length > 0
           - bond_session_listen_port | int > 0
           - bond_session_listen_port | int < 65536
           - bond_session_ttl_seconds | int > 0
           - bond_session_command_timeout | int > 0
         fail_msg: >-
-          bond_session needs a redeem command, a valid port, and a positive TTL.
-          It cannot grant a session without a Cashu adapter.
+          bond_session needs a redeem command, a budget command, a valid port,
+          and a positive TTL. It cannot grant an unmetered session.
 
     - name: Bond session | Assert command values are single-line and quote-free
       no_log: true
