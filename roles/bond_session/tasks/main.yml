@@ -106,7 +106,7 @@
           ansible.builtin.assert:
             that:
               - bond_session_advert_mint | length > 0
-              - bond_session_advert_endpoint is match('^[^:]+:[0-9]+$')
+              - bond_session_advert_endpoint is match('^.+:[0-9]+$')
               - _bond_session_advert_key.stat.exists
             fail_msg: >-
               Publishing needs the mint, endpoint host:port, and the signing
