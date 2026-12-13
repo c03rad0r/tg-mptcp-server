@@ -83,11 +83,10 @@ def main(argv: list[str] | None = None) -> int:
         cmd += ["--created-at", str(args.created_at)]
     for tag in build_tags(args):
         cmd += ["-t", tag]
-    cmd += args.relay
 
     env = os.environ.copy()
     env["NOSTR_SECRET_KEY"] = key
-    proc = subprocess.run(cmd, text=True, capture_output=True, env=env)
+    proc = subprocess.run(cmd, input="{}", text=True, capture_output=True, env=env)
     if proc.returncode != 0:
         sys.stderr.write(proc.stderr)
         return proc.returncode
@@ -99,6 +98,17 @@ def main(argv: list[str] | None = None) -> int:
         event = json.loads(body)
     except json.JSONDecodeError as exc:
         raise SystemExit(f"nak returned invalid JSON: {exc}") from exc
+
+    if args.relay:
+        # `nak event <relay>` publishes an already-signed event; it does not
+        # always print the event, so sign first and publish the signed body.
+        publish = subprocess.run(
+            ["nak", "event", *args.relay], input=body, text=True,
+            capture_output=True, env=env,
+        )
+        if publish.returncode != 0:
+            sys.stderr.write(publish.stderr)
+            return publish.returncode
 
     if args.out:
         path = Path(args.out)
