@@ -133,3 +133,13 @@ meter_expected_downlink_accepts: 6
 meter_protected_ports: [2222, 65101, 2121]
 meter_probe_host: "127.0.0.1"
 meter_probe_timeout: 3
+
+
+# --- Bond session endpoint (:2121, client-facing) ---
+# Disabled by default: enable only after a Cashu redeem adapter and a transport
+# credential adapter are configured.
+bond_session_enabled: false
+bond_session_redeem_command: ""
+bond_session_credential_command: ""
+bond_session_budget_command: ""
+bond_session_ttl_seconds: 3600

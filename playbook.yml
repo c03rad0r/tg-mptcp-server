@@ -20,3 +20,7 @@
 
     - role: health
       tags: [setup, health, verify]
+
+    - role: bond_session
+      tags: [setup, session]
+      when: bond_session_enabled | default(false) | bool

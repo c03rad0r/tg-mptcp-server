@@ -1,0 +1,20 @@
+[Unit]
+Description=TollGate bond session endpoint (:{{ bond_session_listen_port }})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/tollgate/bond-session.env
+ExecStart=/usr/bin/python3 {{ bond_session_install_dir }}/bond_session.py
+Restart=always
+RestartSec=5
+StateDirectory=tg-meter
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ bond_session_state_dir }} /etc/tollgate
+
+[Install]
+WantedBy=multi-user.target
