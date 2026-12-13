@@ -63,6 +63,37 @@ Use the TollGate ingress control plane or a wallet CLI here. The token is the
 only input; the command is responsible for redemption and for returning a
 positive allotment. If `credential` is omitted, the service generates one.
 
+Two reference adapters cover the two settlement paths:
+
+- **`scripts/bond-redeem-cdk.sh`** — direct mint. It asks `cdk-cli` to decode
+  the token, rejects a mint other than `BOND_CDK_MINT`, requires a positive
+  face value, claims the token into the server wallet (`receive`), and returns
+  `allotment = received_sat * BOND_CDK_BYTES_PER_SAT`.
+- **`scripts/bond-redeem-ingress.sh`** — control plane. It creates a quote,
+  commits it, creates the receipt, and settles it with the token
+  (`BOND_INGRESS_URL`, `BOND_INGRESS_TOKEN`, `BOND_INGRESS_SERVICE_ID`). The
+  token is passed through the environment and the commit idempotency key is its
+  SHA-256, so it never appears in argv. It returns
+  `allotment = receipt_msat * BOND_INGRESS_BYTES_PER_SAT / 1000`.
+
+Both print the session JSON on stdout; failures exit nonzero so the service
+does not grant a session.
+
+```sh
+# Direct testnet mint
+BOND_CDK_MINT=https://testnut.example \
+BOND_CDK_WALLET=/var/lib/tollgate/cdk-wallet \
+BOND_SESSION_REDEEM_COMMAND=/opt/tollgate/bond-redeem-cdk.sh \
+  bond_session.py
+
+# Control plane
+BOND_INGRESS_URL=https://ingress.example \
+BOND_INGRESS_TOKEN=... \
+BOND_INGRESS_SERVICE_ID=bond-lab \
+BOND_SESSION_REDEEM_COMMAND=/opt/tollgate/bond-redeem-ingress.sh \
+  bond_session.py
+```
+
 ### `BOND_SESSION_CREDENTIAL_COMMAND`
 
 Receives `BOND_SESSION_ACTION=add|remove` and the session JSON on stdin. Install
@@ -152,6 +183,11 @@ role never writes the secret. With no relays the file is still served for direct
 | `BOND_SESSION_REDEEM_COMMAND` | Cashu settlement adapter (required to grant) |
 | `BOND_SESSION_CREDENTIAL_COMMAND` | transport credential adapter |
 | `BOND_SESSION_BUDGET_COMMAND` | per-client nft budget adapter |
+| `BOND_CDK_CLI` / `BOND_CDK_MINT` / `BOND_CDK_WALLET` | direct mint adapter inputs |
+| `BOND_CDK_BYTES_PER_SAT` | bytes granted per received sat (default 1048576) |
+| `BOND_INGRESS_URL` / `BOND_INGRESS_TOKEN` | control-plane base URL and bearer token |
+| `BOND_INGRESS_SERVICE_ID` / `BOND_INGRESS_PAYER_ID` | quote service and commit payer |
+| `BOND_INGRESS_PRICE_MSAT` / `BOND_INGRESS_BYTES_PER_SAT` | session price and grant |
 | `BOND_SS_MANAGER_SOCKET` | reference adapter: ss-manager UNIX datagram socket |
 | `BOND_SS_MANAGER_ADDR` | reference adapter: UDP fallback address |
 | `BOND_SS_PUBLIC_HOST` | reference adapter: public host returned to the client |
@@ -186,8 +222,11 @@ POST/GET, advert 503, restart recovery, and the reference budget and
 port).
 `tests/test_bond_advert.py` signs a real advert with `nak` (skipped if absent),
 verifies the signature, checks the exact bonding tags, and confirms relays are
-passed without touching the network. The live redeem/credential adapters are not
-exercised by unit tests; they are the deployment-specific seam.
+passed without touching the network.
+`tests/test_bond_redeem_adapters.py` drives both redeem adapters against a fake
+`cdk-cli` and an in-process ingress API: mint/amount checks, the full
+quote/commit/receipt/settle sequence, bearer enforcement, a failed settlement,
+and token-free commit payloads. Neither test touches the network.
 
 ## What is not included
 
