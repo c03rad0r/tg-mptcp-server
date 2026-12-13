@@ -24,3 +24,6 @@
     - role: bond_session
       tags: [setup, session]
       when: bond_session_enabled | default(false) | bool
+
+    - role: tollgate_provider
+      tags: [setup, provider]
