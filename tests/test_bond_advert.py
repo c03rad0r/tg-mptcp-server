@@ -81,7 +81,7 @@ class TestAdvert(unittest.TestCase):
         fake.write_text(
             "#!/usr/bin/env python3\n"
             "import json,os,sys\n"
-            "open(" + repr(str(log)) + ", 'w').write('\\n'.join(sys.argv[1:]))\n"
+            "open(" + repr(str(log)) + ", 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
             "print(json.dumps({'kind':10021,'id':'00'*32,'pubkey':'11'*32,"
             "'created_at':0,'tags':[],'content':'','sig':'22'*64}))\n"
         )

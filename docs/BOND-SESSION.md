@@ -75,7 +75,8 @@ JSON object to override the session fields:
 ```
 
 `scripts/bond-session-ss-manager.sh` is the reference: it derives a stable port
-from the session id, sends `add`/`remove` to `ss-manager` over UDP, and returns
+from the session id, sends `add: {...}` / `remove: {...}` to `ss-manager` over
+its UNIX datagram socket (UDP fallback via `BOND_SS_MANAGER_ADDR`), and returns
 the public endpoint. If the command fails, the session is marked failed; expiry
 retries a failed remove on the next tick.
 
@@ -151,7 +152,8 @@ role never writes the secret. With no relays the file is still served for direct
 | `BOND_SESSION_REDEEM_COMMAND` | Cashu settlement adapter (required to grant) |
 | `BOND_SESSION_CREDENTIAL_COMMAND` | transport credential adapter |
 | `BOND_SESSION_BUDGET_COMMAND` | per-client nft budget adapter |
-| `BOND_SS_MANAGER_ADDR` | reference adapter: ss-manager UDP address |
+| `BOND_SS_MANAGER_SOCKET` | reference adapter: ss-manager UNIX datagram socket |
+| `BOND_SS_MANAGER_ADDR` | reference adapter: UDP fallback address |
 | `BOND_SS_PUBLIC_HOST` | reference adapter: public host returned to the client |
 | `BOND_SS_PORT_MIN` / `MAX` | reference adapter: per-session port range |
 | `BOND_SESSION_TTL_SECONDS` | session lifetime (default 3600) |
@@ -180,7 +182,8 @@ ansible-playbook -i inventory playbook.yml --syntax-check
 backend failure (502), budget failure (credential removed, 502),
 per-session endpoint override, expiry/removal, duplicate-after-expiry, HTTP
 POST/GET, advert 503, restart recovery, and the reference budget and
-`ss-manager` adapters (including the UDP add/remove command and derived port).
+`ss-manager` adapters (including the UNIX-socket add/remove command and derived
+port).
 `tests/test_bond_advert.py` signs a real advert with `nak` (skipped if absent),
 verifies the signature, checks the exact bonding tags, and confirms relays are
 passed without touching the network. The live redeem/credential adapters are not

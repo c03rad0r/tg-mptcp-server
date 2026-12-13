@@ -209,12 +209,13 @@ class TestSSManagerAdapter(unittest.TestCase):
     def _run(self, action: str, session: dict):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        sock = __import__("socket").socket(__import__("socket").AF_INET, __import__("socket").SOCK_DGRAM)
-        sock.bind(("127.0.0.1", 0))
+        path = str(Path(tmp.name) / "manager.sock")
+        sock = __import__("socket").socket(__import__("socket").AF_UNIX, __import__("socket").SOCK_DGRAM)
+        sock.bind(path)
         self.addCleanup(sock.close)
         env = os.environ.copy()
         env["BOND_SESSION_ACTION"] = action
-        env["BOND_SS_MANAGER_ADDR"] = f"127.0.0.1:{sock.getsockname()[1]}"
+        env["BOND_SS_MANAGER_SOCKET"] = path
         env["BOND_SS_PUBLIC_HOST"] = "203.0.113.9"
         proc = subprocess.run(
             [str(ROOT / "scripts" / "bond-session-ss-manager.sh")],
@@ -222,20 +223,20 @@ class TestSSManagerAdapter(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data, _ = sock.recvfrom(4096)
-        return json.loads(proc.stdout), json.loads(data)
+        return json.loads(proc.stdout), data.decode()
 
     def test_add_registers_a_port_and_returns_endpoint(self):
         out, command = self._run("add", {"session_id": "bond-abc", "credential": "eph-1"})
         self.assertIn("endpoint", out)
         self.assertTrue(out["endpoint"].startswith("203.0.113.9:"))
-        self.assertIn("add", command)
-        self.assertEqual(command["add"]["password"], "eph-1")
+        self.assertTrue(command.startswith("add: "))
+        self.assertIn('"password": "eph-1"', command)
 
     def test_remove_unregisters_the_same_port(self):
         add_out, _ = self._run("add", {"session_id": "bond-abc", "credential": "eph-1"})
         remove_out, command = self._run("remove", {"session_id": "bond-abc"})
         self.assertEqual(remove_out, {})
-        self.assertIn("remove", command)
+        self.assertTrue(command.startswith("remove: "))
 
 
 class TestHTTP(unittest.TestCase):
